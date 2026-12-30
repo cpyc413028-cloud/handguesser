@@ -1,6 +1,6 @@
 # Security Policy
 
-## Supported Versions
+## 安全性保證
 
 
 我敢上傳你敢用嗎?出事一概不負責:)
@@ -12,6 +12,6 @@
 | 4.0.x   | :x: |
 | < 4.0   | :x:                |
 
-## Reporting a Vulnerability
+## 漏洞報告
 
 拒絕接受回報，我們的沒有問題!!!!
