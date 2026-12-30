@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <title>全球手勢體感 GeoGuessr</title>
+    <link href="https://unpkg.com/mapillary-js@4.1.2/dist/mapillary.css" rel="stylesheet" />
+    <script src="https://unpkg.com/mapillary-js@4.1.2/dist/mapillary.js"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" />
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+    <style>
+        body, html { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; font-family: 'Segoe UI', sans-serif; background: #111827; }
+        #mly { width: 100vw; height: 100vh; position: absolute; top: 0; left: 0; z-index: 1; }
+        #edge-warning { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; pointer-events: none; z-index: 9998; transition: box-shadow 0.2s; }
+        
+        /* 頂部狀態與記分板 */
+        #top-bar {
+            position: absolute; top: 20px; left: 20px; right: 20px; z-index: 60;
+            display: flex; justify-content: space-between; align-items: center; pointer-events: none;
+        }
+        #status-badge {
+            background: rgba(0, 0, 0, 0.85); color: #fff; padding: 12px 20px;
+            border-radius: 30px; font-size: 15px; font-weight: bold;
+            border: 1px solid rgba(255,255,255,0.25);
+        }
+        #score-board {
+            background: rgba(15, 23, 42, 0.9); color: #facc15; padding: 12px 24px;
+            border-radius: 30px; font-size: 17px; font-weight: bold;
+            border: 2px solid rgba(250, 204, 21, 0.5); box-shadow: 0 4px 15px rgba(0,0,0,0.5);
+        }
+
+        #map-container {
+            position: absolute; bottom: 25px; right: 25px; z-index: 50;
+            width: 360px; height: 260px; border: 3px solid #fff; border-radius: 12px;
+            background: #aadaff;
+            box-shadow: 0 8px 25px rgba(0,0,0,0.6); transition: width 0.25s ease, height 0.25s ease; overflow: hidden;
+        }
+        #map-container.expanded { width: 580px; height: 440px; }
+        #map { width: 100%; height: 100%; background: #aadaff; }
+        #submit-btn {
+            position: absolute; bottom: 300px; right: 25px; z-index: 55;
+            padding: 16px 32px; font-size: 19px; font-weight: bold;
+            background-color: #22c55e; color: white; border: 2px solid #fff; border-radius: 12px;
+            box-shadow: 0 6px 20px rgba(0,0,0,0.5); transition: bottom 0.25s ease, background-color 0.2s; cursor: pointer;
+        }
+        #submit-btn:hover:not(:disabled) { background-color: #16a34a; }
+        #submit-btn.expanded { bottom: 480px; }
+        #submit-btn:disabled { background-color: #475569; color: #cbd5e1; border-color: #64748b; cursor: not-allowed; }
+
+        /* 單回合結算視窗 */
+        #result-modal, #final-modal {
+            display: none; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            z-index: 70; background: rgba(15, 20, 30, 0.96); color: white; padding: 35px;
+            border-radius: 18px; text-align: center; min-width: 400px; max-width: 520px;
+            border: 1px solid rgba(255,255,255,0.25); box-shadow: 0 15px 45px rgba(0,0,0,0.9);
+        }
+        #result-modal h2 { margin-top: 0; color: #4ade80; font-size: 28px; }
+        #next-btn, #restart-btn {
+            margin-top: 20px; padding: 14px 32px; font-size: 19px; font-weight: bold;
+            background: #3b82f6; color: white; border: 2px solid #fff; border-radius: 10px; cursor: pointer;
+        }
+        #next-btn:hover, #restart-btn:hover { background: #2563eb; }
+        #restart-btn { background: #f59e0b; color: #111827; }
+        #restart-btn:hover { background: #d97706; }
+
+        /* 5回合總結算樣式 */
+        #final-title-badge {
+            display: inline-block; margin: 10px 0; padding: 10px 24px;
+            background: linear-gradient(135deg, #f59e0b, #ef4444);
+            color: #fff; font-size: 26px; font-weight: bold; border-radius: 50px;
+            box-shadow: 0 4px 15px rgba(245, 158, 11, 0.4);
+        }
+        #history-list {
+            text-align: left; background: rgba(255,255,255,0.06); border-radius: 10px;
+            padding: 12px 18px; margin-top: 15px; font-size: 14px; line-height: 1.8;
+        }
+
+        #hud-cursor {
+            position: fixed; top: 50%; left: 50%; width: 44px; height: 44px;
+            transform: translate(-50%, -50%); pointer-events: none; z-index: 9999;
+            display: flex; align-items: center; justify-content: center;
+        }
+        #cursor-ring {
+            width: 36px; height: 36px; border-radius: 50%;
+            border: 4px solid #38bdf8; background: rgba(56, 189, 248, 0.2);
+            transition: all 0.12s ease; box-sizing: border-box;
+        }
+        #cursor-label {
+            position: absolute; top: 48px; background: rgba(0,0,0,0.85); color: #fff;
+            padding: 4px 12px; border-radius: 12px; font-size: 13px; white-space: nowrap;
+        }
+        .state-move #cursor-ring { border-color: #38bdf8; background: rgba(56, 189, 248, 0.2); width: 36px; height: 36px; }
+        .state-drag #cursor-ring { border-color: #ef4444; background: rgba(239, 68, 68, 0.4); width: 24px; height: 24px; }
+        .state-click #cursor-ring { border-color: #22c55e; background: rgba(34, 197, 94, 0.6); width: 50px; height: 50px; }
+        .state-zoom #cursor-ring { border-color: #eab308; background: rgba(234, 179, 8, 0.3); width: 44px; height: 44px; border-style: dashed; }
+        .state-lost #cursor-ring { border-color: #9ca3af; background: transparent; border-style: dotted; }
+    </style>
+</head>
+<body>
+<div id="edge-warning"></div>
+
+<div id="top-bar">
+    <div id="status-badge">[v10] 🌍 初始化系統中...</div>
+    <div id="score-board">回合：1 / 5 &nbsp;|&nbsp; 總分：0</div>
+</div>
+
+<div id="mly"></div>
+<button id="submit-btn" disabled>請先在地圖上點擊插旗</button>
+<div id="map-container"><div id="map"></div></div>
+
+<!-- 單回合結算視窗 -->
+<div id="result-modal">
+    <h2 id="score-text">獲得分數：0</h2>
+    <p id="city-text" style="color: #94a3b8; font-size: 16px;"></p>
+    <p id="distance-text" style="font-size: 20px; font-weight: bold;">距離目標：0 公里</p>
+    <p id="coords-text" style="font-size: 14px; color: #cbd5e1;"></p>
+    <button id="next-btn" onclick="handleNextAction()">點擊進入下一回合 ➔</button>
+</div>
+
+<!-- 5回合總結算與稱號視窗 -->
+<div id="final-modal">
+    <h2 style="margin-top:0; color:#facc15; font-size:28px;">🏆 5 回合挑戰完成！</h2>
+    <p id="final-total-score" style="font-size: 24px; font-weight: bold; margin: 8px 0;">總得分：0 / 25000</p>
+    <div id="final-title-badge">稱號計算中...</div>
+    <p id="final-title-desc" style="color: #cbd5e1; font-size: 15px; margin-top: 8px;"></p>
+    <div id="history-list"></div>
+    <button id="restart-btn" onclick="restartGame()">🔄 重新玩一輪（5 回合）</button>
+</div>
+
+<div id="hud-cursor" class="state-lost">
+    <div id="cursor-ring"></div>
+    <div id="cursor-label">等待手部偵測</div>
+</div>
+
+<script>
+    const MAPILLARY_TOKEN = "{{ token }}";
+    const statusBadge = document.getElementById('status-badge');
+    const scoreBoard = document.getElementById('score-board');
+
+    if (!MAPILLARY_TOKEN || MAPILLARY_TOKEN.includes("你的TOKEN")) {
+        statusBadge.innerText = "⚠️ 錯誤：請先在 Python 程式碼最上方填入正確的 MAPILLARY_TOKEN！";
+        statusBadge.style.background = "rgba(220, 38, 38, 0.9)";
+    }
+
+    // 5回合遊戲狀態變數
+    const MAX_ROUNDS = 5;
+    let currentRound = 1;
+    let totalScore = 0;
+    let roundHistory = [];
+
+    let targetLat = 0, targetLng = 0, targetCity = "";
+    let guessLat = null, guessLng = null;
+    let guessMarker = null, targetMarker = null, line = null;
+    let map = null;
+    let markersLayer = null;
+    let isMapResizing = false;
+
+    function updateScoreBoard() {
+        scoreBoard.innerText = `回合：${currentRound} / ${MAX_ROUNDS}  |  總分：${totalScore}`;
+    }
+
+    // 依據 5 回合總分（0 ~ 25000）頒發稱號
+    function getRankTitle(score) {
+        if (score <= 5000) {
+            return {
+                title: "🧭 迷路觀光客",
+                desc: "看來你只是隨便點了一個地方，地球對你來說還充滿神秘感！"
+            };
+        } else if (score <= 10000) {
+            return {
+                title: "🎒 背包菜鳥旅人",
+                desc: "已經分得出來南北半球了，繼續多觀察路牌與車道方向吧！"
+            };
+        } else if (score <= 15000) {
+            return {
+                title: "🗺️ 資深環球探險家",
+                desc: "對各國建築與植被很有感覺，距離地理大師只差臨門一腳！"
+            };
+        } else if (score <= 20000) {
+            return {
+                title: "✈️ 人形 GPS 導航儀",
+                desc: "驚人的空間直覺！幾乎每次都能精準鎖定國家與城市！"
+            };
+        } else {
+            return {
+                title: "👑 地球 Online 滿級神人",
+                desc: "連電線桿和路邊雜草都騙不了你，請收下我的膝蓋！"
+            };
+        }
+    }
+
+    function initMap() {
+        if (typeof L === 'undefined') {
+            document.getElementById('map').innerHTML = '<div style="padding:20px;color:#dc2626;font-weight:bold;">❌ Leaflet 地圖套件載入失敗</div>';
+            return;
+        }
+
+        const southWest = L.latLng(-85, -Infinity);
+        const northEast = L.latLng(85, Infinity);
+
+        map = L.map('map', {
+            center: [20, 15],
+            zoom: 2,
+            minZoom: 2,
+            maxZoom: 18,
+            maxBounds: L.latLngBounds(southWest, northEast),
+            maxBoundsViscosity: 1.0,
+            zoomControl: true,
+            doubleClickZoom: false
+        });
+
+        markersLayer = L.layerGroup().addTo(map);
+
+        const googleStreets = L.tileLayer('https://mt1.google.com/vt/lyrs=m&hl=zh-TW&x={x}&y={y}&z={z}', {
+            maxZoom: 18,
+            attribution: '© Google Maps'
+        }).addTo(map);
+
+        googleStreets.on('tileerror', () => {
+            L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {
+                maxZoom: 18,
+                attribution: '© Esri'
+            }).addTo(map);
+        });
+
+        setTimeout(() => { map.invalidateSize(); }, 300);
+
+        map.on('click', function(e) {
+            const isModalOpen = document.getElementById('result-modal').style.display === 'block' ||
+                                document.getElementById('final-modal').style.display === 'block';
+            if (isMapResizing || isModalOpen) return;
+
+            guessLat = Math.max(-85, Math.min(85, e.latlng.lat));
+            guessLng = e.latlng.lng;
+
+            markersLayer.clearLayers();
+            guessMarker = L.marker([guessLat, guessLng]).addTo(markersLayer);
+
+            const btn = document.getElementById('submit-btn');
+            btn.disabled = false;
+            btn.innerText = "點擊確認猜測！";
+        });
+    }
+    initMap();
+
+    const mapContainer = document.getElementById('map-container');
+    const submitBtn = document.getElementById('submit-btn');
+    mapContainer.addEventListener('mouseenter', () => {
+        isMapResizing = true;
+        mapContainer.classList.add('expanded');
+        submitBtn.classList.add('expanded');
+        setTimeout(() => {
+            if (map) map.invalidateSize();
+            isMapResizing = false;
+        }, 300);
+    });
+    mapContainer.addEventListener('mouseleave', () => {
+        isMapResizing = true;
+        mapContainer.classList.remove('expanded');
+        submitBtn.classList.remove('expanded');
+        setTimeout(() => {
+            if (map) map.invalidateSize();
+            isMapResizing = false;
+        }, 300);
+    });
+
+    const { Viewer } = mapillary;
+    const viewer = new Viewer({
+        accessToken: MAPILLARY_TOKEN,
+        container: 'mly',
+        component: {
+            cover: false,
+            direction: true,
+            sequence: false,
+            keyboard: false
+        }
+    });
+    viewer.deactivateComponent('sequence');
+    viewer.deactivateComponent('keyboard');
+
+    async function loadNewRound() {
+        document.getElementById('result-modal').style.display = 'none';
+        document.getElementById('final-modal').style.display = 'none';
+        updateScoreBoard();
+
+        submitBtn.disabled = true;
+        submitBtn.innerText = "載入全球街景中...";
+        statusBadge.innerText = `[v10] 🌍 第 ${currentRound} / ${MAX_ROUNDS} 回合：載入全球街景中...`;
+        if (markersLayer) markersLayer.clearLayers();
+        if (map) {
+            map.setView(L.latLng(20, 15), 2);
+            setTimeout(() => map.invalidateSize(), 200);
+        }
+        guessLat = null; guessLng = null;
+
+        try {
+            const res = await fetch('/get_random_streetview');
+            const data = await res.json();
+            if (data.error) {
+                statusBadge.innerText = "❌ 街景載入失敗：" + data.error;
+                statusBadge.style.background = "rgba(220, 38, 38, 0.9)";
+                return;
+            }
+            targetLat = data.lat;
+            targetLng = data.lng;
+            targetCity = data.city;
+            await viewer.moveTo(data.image_id);
+            submitBtn.innerText = "請先在地圖上點擊插旗";
+            statusBadge.innerText = "[v10] ✋ 移動 | ✊ 握拳轉視角 | ✌️ 併攏點擊插旗/走動 | ✊✊ 雙拳縮放";
+            statusBadge.style.background = "rgba(0, 0, 0, 0.85)";
+        } catch (err) {
+            statusBadge.innerText = "❌ 無法連線至後端伺服器：" + err.message;
+        }
+    }
+
+    async function submitGuess() {
+        if (guessLat === null) return;
+        submitBtn.disabled = true;
+        const normalizedGuessLng = L.latLng(guessLat, guessLng).wrap().lng;
+
+        const res = await fetch('/submit_guess', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                target_lat: targetLat,
+                target_lng: targetLng,
+                guess_lat: guessLat,
+                guess_lng: normalizedGuessLng
+            })
+        });
+        const result = await res.json();
+
+        // 累計分數與本回合紀錄
+        totalScore += result.score;
+        roundHistory.push({
+            round: currentRound,
+            city: targetCity,
+            distance: result.distance_km,
+            score: result.score
+        });
+        updateScoreBoard();
+
+        if (map && markersLayer) {
+            markersLayer.clearLayers();
+            const worldOffset = Math.round((guessLng - targetLng) / 360) * 360;
+            const alignedTargetLng = targetLng + worldOffset;
+
+            const p1 = L.latLng(guessLat, guessLng);
+            const p2 = L.latLng(targetLat, alignedTargetLng);
+
+            guessMarker = L.marker(p1).addTo(markersLayer);
+            targetMarker = L.marker(p2).addTo(markersLayer).bindPopup("實際位置 (" + targetCity + ")").openPopup();
+            line = L.polyline([p1, p2], {color: '#ef4444', weight: 3}).addTo(markersLayer);
+            map.fitBounds(line.getBounds(), {padding: L.point(50, 50), maxZoom: 6});
+        }
+
+        document.getElementById('score-text').innerText = `第 ${currentRound} 回合得分：${result.score} / 5000`;
+        document.getElementById('city-text').innerText = "正確地點區域：" + targetCity;
+        document.getElementById('distance-text').innerText = "距離誤差：" + result.distance_km + " 公里";
+        document.getElementById('coords-text').innerText = "精準經緯度：" + targetLat.toFixed(4) + ", " + targetLng.toFixed(4);
+
+        const nextBtn = document.getElementById('next-btn');
+        if (currentRound < MAX_ROUNDS) {
+            nextBtn.innerText = `點擊進入第 ${currentRound + 1} 回合 ➔`;
+        } else {
+            nextBtn.innerText = "🏆 查看 5 回合總成績與稱號";
+        }
+        document.getElementById('result-modal').style.display = 'block';
+    }
+
+    function handleNextAction() {
+        if (currentRound < MAX_ROUNDS) {
+            currentRound++;
+            loadNewRound();
+        } else {
+            showFinalSummary();
+        }
+    }
+
+    function showFinalSummary() {
+        document.getElementById('result-modal').style.display = 'none';
+        const rank = getRankTitle(totalScore);
+
+        document.getElementById('final-total-score').innerText = `5 回合總得分：${totalScore} / 25000`;
+        document.getElementById('final-title-badge').innerText = rank.title;
+        document.getElementById('final-title-desc').innerText = rank.desc;
+
+        const listHtml = roundHistory.map(item =>
+            `<div>第 ${item.round} 回合：<b>${item.city}</b>（誤差 ${item.distance} km）— <span style="color:#4ade80;font-weight:bold;">+${item.score} 分</span></div>`
+        ).join('');
+        document.getElementById('history-list').innerHTML = listHtml;
+
+        document.getElementById('final-modal').style.display = 'block';
+    }
+
+    function restartGame() {
+        currentRound = 1;
+        totalScore = 0;
+        roundHistory = [];
+        loadNewRound();
+    }
+
+    submitBtn.addEventListener('click', submitGuess);
+
+    const hudCursor = document.getElementById('hud-cursor');
+    const cursorLabel = document.getElementById('cursor-label');
+    const edgeWarning = document.getElementById('edge-warning');
+
+    window.addEventListener('mousemove', (e) => {
+        hudCursor.style.left = e.clientX + 'px';
+        hudCursor.style.top = e.clientY + 'px';
+    });
+
+    setInterval(async () => {
+        try {
+            const res = await fetch('/hand_status');
+            const st = await res.json();
+            hudCursor.className = "state-" + st.state;
+            cursorLabel.innerText = st.label;
+            let shadows = [];
+            if (st.edge.left) shadows.push('inset 25px 0 35px -10px rgba(239,68,68,0.85)');
+            if (st.edge.right) shadows.push('inset -25px 0 35px -10px rgba(239,68,68,0.85)');
+            if (st.edge.top) shadows.push('inset 0 25px 35px -10px rgba(239,68,68,0.85)');
+            if (st.edge.bottom) shadows.push('inset 0 -25px 35px -10px rgba(239,68,68,0.85)');
+            edgeWarning.style.boxShadow = shadows.join(', ');
+        } catch (e) {}
+    }, 60);
+
+    loadNewRound();
+</script>
+</body>
+</html>
